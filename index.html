@@ -3599,7 +3599,7 @@
             try {
                 const [clientResult, quoteResult] = await Promise.all([
                     requestApi('/api/admin/clients'),
-                    requestApi('/api/admin/quote-requests')
+                    requestApi(process.env.GOOGLE_MAPS_API_KEY)
                 ]);
                 clients.splice(0, clients.length, ...clientResult.clients);
                 renderClients();
