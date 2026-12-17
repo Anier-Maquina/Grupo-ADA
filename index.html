@@ -9,9 +9,7 @@
     <meta name="apple-mobile-web-app-title" content="Grupo ADA Admin">
     <link rel="manifest" href="/admin/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/admin/icons/admin-192.png">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
     <script>
         tailwind.config = {
             theme: {
@@ -2403,6 +2401,8 @@
         }
         let attendanceMap = null;
         let attendanceMarkers = new Map();
+        let attendancePopups = new Map();
+        let googleMapsPromise = null;
         let attendanceRefreshTimer = null;
         let editingAttendanceId = null;
         let attendanceShifts = [];
@@ -2415,6 +2415,53 @@
             'conserjería': { color: '#1e3a8a', fillColor: '#2563eb' },
             jardinería: { color: '#14532d', fillColor: '#16a34a' }
         };
+        function loadGoogleMaps() {
+            if (window.google && window.google.maps) return Promise.resolve();
+            if (googleMapsPromise) return googleMapsPromise;
+            googleMapsPromise = requestApi('/api/maps-config').then(({ apiKey }) => {
+                if (typeof apiKey !== 'string' || !apiKey) {
+                    throw new Error('Configura GOOGLE_MAPS_API_KEY en el servidor.');
+                }
+                return new Promise((resolve, reject) => {
+                    const script = document.createElement('script');
+                    script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}`;
+                    script.async = true;
+                    script.defer = true;
+                    script.referrerPolicy = 'strict-origin-when-cross-origin';
+                    script.onload = () => {
+                        if (window.google && window.google.maps) {
+                            resolve();
+                        } else {
+                            reject(new Error('La librería de Google Maps no está disponible.'));
+                        }
+                    };
+                    script.onerror = () => reject(new Error('No se pudo descargar la librería de Google Maps.'));
+                    document.head.appendChild(script);
+                });
+            }).catch(error => {
+                googleMapsPromise = null;
+                throw error;
+            });
+            return googleMapsPromise;
+        }
+
+        function initializeAttendanceMap() {
+            const mapElement = document.getElementById('attendance-map');
+            loadGoogleMaps().then(() => {
+                if (!attendanceMap) {
+                    attendanceMap = new google.maps.Map(mapElement, {
+                        center: { lat: 40.4168, lng: -3.7038 },
+                        zoom: 6
+                    });
+                }
+                window.setTimeout(() => google.maps.event.trigger(attendanceMap, 'resize'), 0);
+                refreshActiveWorkers();
+            }).catch(error => {
+                console.error('No se pudo inicializar Google Maps.', error);
+                mapElement.textContent = `No se pudo cargar Google Maps: ${error.message}`;
+            });
+        }
+
         async function requestApi(path, options = {}) {
             let response;
             try {
@@ -3597,16 +3644,7 @@
             document.getElementById('admin-user-login').textContent = user.username;
             loadOrganizationWorkers();
             loadAttendanceReports();
-            if (!attendanceMap && window.L) {
-                attendanceMap = L.map('attendance-map').setView([40.4168, -3.7038], 6);
-                L.tileLayer(process.env.GOOGLE_MAPS_API_KEY, {
-                    maxZoom: 19,
-                    attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom, Intermap, iPC, NRCAN, Esri Japan, METI, Esri China (Hong Kong), Esri (Thailand), TomTom, 2012'
-                }).addTo(attendanceMap);
-            } else if (!attendanceMap) {
-                document.getElementById('attendance-map').textContent = 'No se pudo cargar Leaflet. Comprueba la conexión e inténtalo de nuevo.';
-            }
-            if (attendanceMap) window.setTimeout(() => attendanceMap.invalidateSize(), 0);
+            initializeAttendanceMap();
             refreshActiveWorkers();
             if (!attendanceRefreshTimer) attendanceRefreshTimer = window.setInterval(refreshActiveWorkers, 10000);
         }
@@ -3684,10 +3722,12 @@
                 row.append(nameCell, departmentCell, timeCell, accuracyCell);
                 const focusWorker = () => {
                     if (!attendanceMap || !hasLocation) return;
-                    const position = [worker.latitude, worker.longitude];
-                    attendanceMap.setView(position, 16);
+                    const position = { lat: worker.latitude, lng: worker.longitude };
+                    attendanceMap.panTo(position);
+                    attendanceMap.setZoom(16);
                     const marker = attendanceMarkers.get(worker.id);
-                    if (marker) marker.openPopup();
+                    const popup = attendancePopups.get(worker.id);
+                    if (marker && popup) popup.open({ map: attendanceMap, anchor: marker });
                 };
                 row.addEventListener('click', focusWorker);
                 row.addEventListener('keydown', event => {
@@ -3706,33 +3746,53 @@
                     let marker = attendanceMarkers.get(worker.id);
                     if (!markerStyle || !hasLocation) {
                         if (marker) {
-                            marker.remove();
+                            marker.setMap(null);
                             attendanceMarkers.delete(worker.id);
                         }
+                        const popup = attendancePopups.get(worker.id);
+                        if (popup) popup.close();
+                        attendancePopups.delete(worker.id);
                         return;
                     }
                     if (!marker) {
-                        marker = L.circleMarker([worker.latitude, worker.longitude], {
-                            ...markerStyle,
-                            radius: 9,
-                            weight: 2,
-                            fillOpacity: 1
-                        }).addTo(attendanceMap);
+                        marker = new google.maps.Marker({
+                            position: { lat: worker.latitude, lng: worker.longitude },
+                            map: attendanceMap,
+                            icon: {
+                                path: google.maps.SymbolPath.CIRCLE,
+                                fillColor: markerStyle.fillColor,
+                                fillOpacity: 1,
+                                strokeColor: markerStyle.color,
+                                strokeWeight: 2,
+                                scale: 9
+                            }
+                        });
                         attendanceMarkers.set(worker.id, marker);
+                        attendancePopups.set(worker.id, new google.maps.InfoWindow());
                     } else {
-                        marker.setLatLng([worker.latitude, worker.longitude]);
-                        marker.setStyle(markerStyle);
+                        marker.setPosition({ lat: worker.latitude, lng: worker.longitude });
+                        marker.setIcon({
+                            path: google.maps.SymbolPath.CIRCLE,
+                            fillColor: markerStyle.fillColor,
+                            fillOpacity: 1,
+                            strokeColor: markerStyle.color,
+                            strokeWeight: 2,
+                            scale: 9
+                        });
                     }
                     const popup = document.createElement('strong');
                     popup.textContent = `${worker.name} · ${locationLabel}${locationTime}`;
-                    marker.bindPopup(popup);
+                    attendancePopups.get(worker.id).setContent(popup);
                 }
             });
 
             attendanceMarkers.forEach((marker, id) => {
                 if (!currentIds.has(id)) {
-                    marker.remove();
+                    marker.setMap(null);
                     attendanceMarkers.delete(id);
+                    const popup = attendancePopups.get(id);
+                    if (popup) popup.close();
+                    attendancePopups.delete(id);
                 }
             });
         }
@@ -3793,7 +3853,7 @@
         }
 
         document.getElementById('nav-attendance').addEventListener('click', () => {
-            if (attendanceMap) window.setTimeout(() => attendanceMap.invalidateSize(), 0);
+            if (attendanceMap) window.setTimeout(() => google.maps.event.trigger(attendanceMap, 'resize'), 0);
         });
         document.getElementById('nav-archive').addEventListener('click', loadAttendanceReports);
         document.getElementById('attendance-edit-form').addEventListener('submit', saveAttendanceEdit);

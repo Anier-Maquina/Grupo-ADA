@@ -62,6 +62,24 @@ export async function handler(event) {
         return jsonError(404, "Ruta de API no encontrada.");
     }
 
+    if (apiPath === "/api/maps-config") {
+        if ((event.httpMethod || "GET").toUpperCase() !== "GET") {
+            return jsonError(405, "Método no permitido.");
+        }
+        const apiKey = process.env.GOOGLE_MAPS_API_KEY;
+        if (!apiKey) {
+            return jsonError(503, "Configura GOOGLE_MAPS_API_KEY en el servidor.");
+        }
+        return {
+            statusCode: 200,
+            headers: {
+                "content-type": "application/json; charset=utf-8",
+                "cache-control": "no-store"
+            },
+            body: JSON.stringify({ apiKey })
+        };
+    }
+
     const backendOrigin = process.env.ATTENDANCE_API_ORIGIN || DEFAULT_BACKEND_ORIGIN;
 
     let backendUrl;

@@ -1192,6 +1192,13 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
         if path in ("/ping", "/health"):
             self.send_json(200, {"status": "online", "message": "El servidor de Grupo ADA está online."})
             return
+        if path == "/api/maps-config":
+            api_key = os.environ.get("GOOGLE_MAPS_API_KEY")
+            if not api_key:
+                self.send_json(503, {"error": "Configura GOOGLE_MAPS_API_KEY en el servidor."})
+                return
+            self.send_json(200, {"apiKey": api_key})
+            return
         if path == "/api/session":
             user = self.current_user()
             if not user:

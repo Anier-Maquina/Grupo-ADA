@@ -14,7 +14,8 @@ El inicio de sesión y el almacenamiento de datos dependen de que `server.py` se
 
 - Python 3.10 o posterior.
 - Un navegador moderno. La geolocalización funciona en `localhost` o en un origen servido mediante HTTPS.
-- Acceso a Internet para descargar Tailwind CSS y Leaflet/OpenStreetMap.
+- Acceso a Internet para descargar Tailwind CSS y Google Maps JavaScript API.
+- La variable de entorno `GOOGLE_MAPS_API_KEY` con una clave habilitada para Google Maps JavaScript API. Configúrala en el entorno de Netlify y en el entorno local antes de iniciar `server.py`. La clave se entrega al navegador para cargar el mapa; restringe su uso por sitios web autorizados y por API desde Google Cloud Console.
 - Node.js y npm para desarrollar la aplicación móvil de `mobile-worker`.
 
 ## Aplicación móvil privada para trabajadores

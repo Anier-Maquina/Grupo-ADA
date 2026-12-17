@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 from http.server import ThreadingHTTPServer
+from unittest.mock import patch
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -88,6 +89,18 @@ class AttendanceServerTests(unittest.TestCase):
                     payload,
                     {"status": "online", "message": "El servidor de Grupo ADA está online."},
                 )
+
+    def test_maps_config_requires_and_returns_google_maps_api_key(self):
+        with patch.dict(server.os.environ):
+            server.os.environ.pop("GOOGLE_MAPS_API_KEY", None)
+            response, payload = self.request("/api/maps-config")
+            self.assertEqual(response.status, 503)
+            self.assertIn("GOOGLE_MAPS_API_KEY", payload["error"])
+
+        with patch.dict(server.os.environ, {"GOOGLE_MAPS_API_KEY": "test-maps-key"}):
+            response, payload = self.request("/api/maps-config")
+            self.assertEqual(response.status, 200)
+            self.assertEqual(payload, {"apiKey": "test-maps-key"})
 
     def test_cors_allows_configured_frontend_and_preflight(self):
         request = Request(
