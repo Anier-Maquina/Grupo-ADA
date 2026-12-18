@@ -956,6 +956,13 @@ class AttendanceServerTests(unittest.TestCase):
         self.assertEqual(response.status, 405)
         response.close()
 
+    def test_marketing_page_is_served_from_its_own_folder(self):
+        response = self.opener.open(self.base_url + "/marketing/")
+        self.assertEqual(response.status, 200)
+        self.assertIn("text/html", response.headers.get("Content-Type", ""))
+        self.assertIn("Grupo ADA - Limpieza", response.read().decode("utf-8"))
+        response.close()
+
     def test_attendance_start_stop_and_admin_map_data(self):
         self.login_pin("Operario 02", "4102")
         location = {

@@ -1687,6 +1687,10 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {"active": active, "events": events})
             return
 
+        if path in ("/marketing", "/marketing/"):
+            self.path = "/marketing/index.html"
+            return super().do_GET()
+
         user = self.current_user()
         if path in ("/", "/index.html", "/admin/dashboard.html"):
             selection_page = (
