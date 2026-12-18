@@ -21,6 +21,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import backup_google_drive
+
 try:
     import psycopg2
     from psycopg2.extras import RealDictCursor
@@ -31,6 +33,14 @@ except ImportError:
 ROOT = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.environ.get("ATTENDANCE_DATABASE", ROOT / "Almacenamiento" / "control_horario.sqlite3"))
 DATABASE_URL = os.environ.get("DATABASE_URL")
+GOOGLE_DRIVE_BACKUP_TOKEN = os.environ.get("GOOGLE_DRIVE_BACKUP_TOKEN", "")
+GOOGLE_DRIVE_BACKUP_LOCK = threading.Lock()
+GOOGLE_DRIVE_BACKUP_STATE = {
+    "backup_id": None,
+    "status": "idle",
+    "name": None,
+    "error": None,
+}
 SESSION_DURATION = timedelta(hours=12)
 PBKDF2_ITERATIONS = 310_000
 COOKIE_NAME = "control_horario_session"
@@ -122,6 +132,31 @@ def begin_write_transaction(connection, user_id=None):
     connection.execute("BEGIN IMMEDIATE")
     if DATABASE_URL and user_id is not None:
         connection.execute("SELECT id FROM users WHERE id = ? FOR UPDATE", (user_id,))
+
+
+def run_google_drive_backup(backup_id):
+    try:
+        uploaded = backup_google_drive.run_backup(
+            database_path=DATABASE_PATH,
+            database_url=DATABASE_URL,
+        )
+    except Exception as error:
+        print(f"Google Drive backup {backup_id} failed: {error}", file=sys.stderr)
+        with GOOGLE_DRIVE_BACKUP_LOCK:
+            if GOOGLE_DRIVE_BACKUP_STATE["backup_id"] == backup_id:
+                GOOGLE_DRIVE_BACKUP_STATE.update(
+                    status="failed",
+                    error=str(error)[:1000],
+                )
+        return
+
+    with GOOGLE_DRIVE_BACKUP_LOCK:
+        if GOOGLE_DRIVE_BACKUP_STATE["backup_id"] == backup_id:
+            GOOGLE_DRIVE_BACKUP_STATE.update(
+                status="succeeded",
+                name=uploaded["name"],
+                error=None,
+            )
 
 
 @contextmanager
@@ -1187,6 +1222,19 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
             return None
         return user
 
+    def authorize_google_drive_backup(self):
+        if not GOOGLE_DRIVE_BACKUP_TOKEN:
+            self.send_json(503, {"error": "El respaldo programado de Google Drive no está configurado."})
+            return False
+        provided_token = self.headers.get("Authorization", "")
+        if not hmac.compare_digest(
+            provided_token,
+            f"Bearer {GOOGLE_DRIVE_BACKUP_TOKEN}",
+        ):
+            self.send_json(401, {"error": "No tienes autorización para ejecutar el respaldo."})
+            return False
+        return True
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path in ("/ping", "/health"):
@@ -1205,6 +1253,28 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
                 self.send_json(401, {"error": "Sesión no iniciada."})
                 return
             self.send_json(200, {"user": user})
+            return
+        backup_status_match = re.fullmatch(
+            r"/api/internal/backups/google-drive/([a-f0-9]{32})",
+            path,
+        )
+        if backup_status_match:
+            if not self.authorize_google_drive_backup():
+                return
+            with GOOGLE_DRIVE_BACKUP_LOCK:
+                state = dict(GOOGLE_DRIVE_BACKUP_STATE)
+            if state["backup_id"] != backup_status_match.group(1):
+                self.send_json(404, {"error": "No se encontró el respaldo solicitado."})
+                return
+            self.send_json(
+                200,
+                {
+                    "backupId": state["backup_id"],
+                    "status": state["status"],
+                    "name": state["name"],
+                    "error": state["error"],
+                },
+            )
             return
         if path == "/api/mobile/session":
             user = self.require_role("worker")
@@ -1872,6 +1942,38 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
             self.send_json(400, {"error": str(error)})
             return
 
+        if path == "/api/internal/backups/google-drive":
+            if not self.authorize_google_drive_backup():
+                return
+            with GOOGLE_DRIVE_BACKUP_LOCK:
+                if GOOGLE_DRIVE_BACKUP_STATE["status"] == "running":
+                    self.send_json(409, {"error": "Ya hay un respaldo de Google Drive en curso."})
+                    return
+                backup_id = secrets.token_hex(16)
+                GOOGLE_DRIVE_BACKUP_STATE.update(
+                    backup_id=backup_id,
+                    status="running",
+                    name=None,
+                    error=None,
+                )
+                backup_thread = threading.Thread(
+                    target=run_google_drive_backup,
+                    args=(backup_id,),
+                    name=f"google-drive-backup-{backup_id}",
+                    daemon=True,
+                )
+                try:
+                    backup_thread.start()
+                except RuntimeError as error:
+                    GOOGLE_DRIVE_BACKUP_STATE.update(
+                        status="failed",
+                        error="No se pudo iniciar el proceso de respaldo.",
+                    )
+                    self.send_json(500, {"error": str(error)})
+                    return
+            self.send_json(202, {"backupId": backup_id, "status": "running"})
+            return
+
         if path == "/api/admin/archive/folders":
             if not self.require_role("admin"):
                 return
@@ -1918,6 +2020,7 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
                     r"[a-f0-9]{32}|general|recursos-humanos|operaciones|control-mensual",
                     folder_id,
                 )
+                or not re.fullmatch(r"[a-f0-9]{32}|general|recursos-humanos|operaciones|control-mensual", folder_id)
                 or not isinstance(mime_type, str)
                 or not re.fullmatch(
                     r"[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}",
@@ -2010,6 +2113,14 @@ class AttendanceHandler(SimpleHTTPRequestHandler):
                 return
             except OSError:
                 self.send_json(500, {"error": "No se pudo guardar el archivo del documento."})
+                if file_path:
+                    file_path.unlink(missing_ok=True)
+                self.send_json(409, {"error": "Ya existe un documento con ese nombre en la carpeta."})
+                return
+            except (OSError,) + DATABASE_ERRORS:
+                if file_path:
+                    file_path.unlink(missing_ok=True)
+                self.send_json(500, {"error": "No se pudo guardar el documento en el archivo."})
                 return
 
             document = {
