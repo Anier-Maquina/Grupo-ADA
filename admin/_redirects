@@ -1,0 +1,6 @@
+/api/* /.netlify/functions/api/:splat 200
+/admin/ /index.html 200
+/admin/dashboard.html /index.html 200
+/admin/service-worker.js /service-worker.js 200
+/admin/manifest.webmanifest /manifest.webmanifest 200
+/admin/icons/* /icons/:splat 200
