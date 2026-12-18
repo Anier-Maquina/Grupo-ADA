@@ -16,6 +16,7 @@ El inicio de sesión y el almacenamiento de datos dependen de que `server.py` se
 - Un navegador moderno. La geolocalización funciona en `localhost` o en un origen servido mediante HTTPS.
 - Acceso a Internet para descargar Tailwind CSS y Google Maps JavaScript API.
 - La variable de entorno `GOOGLE_MAPS_API_KEY` con una clave habilitada para Google Maps JavaScript API. Configúrala en el entorno de Netlify y en el entorno local antes de iniciar `server.py`. La clave se entrega al navegador para cargar el mapa; restringe su uso por sitios web autorizados y por API desde Google Cloud Console.
+- `netlify.toml` excluye únicamente `GOOGLE_MAPS_API_KEY` del escaneo por variables de entorno de Netlify, porque es una clave de uso en el navegador. Esto impide detectar si esa clave se incluye accidentalmente en archivos publicados: no la guardes en el repositorio y, si ya se expuso sin restricciones, sustitúyela y restringe la nueva clave por sitios web y API.
 - Node.js y npm para desarrollar la aplicación móvil de `mobile-worker`.
 
 ## Aplicación móvil privada para trabajadores
