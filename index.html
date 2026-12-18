@@ -3894,7 +3894,7 @@ ${fieldMarkup}
             try {
                 const [clientResult, quoteResult] = await Promise.all([
                     requestApi('/api/admin/clients'),
-                    requestApi(process.env.GOOGLE_MAPS_API_KEY)
+                    requestApi('/api/admin/quote-requests')
                 ]);
                 clients.splice(0, clients.length, ...clientResult.clients);
                 renderClients();
